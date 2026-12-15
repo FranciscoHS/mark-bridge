@@ -28,14 +28,14 @@ Unknown commands are ignored or answered with device info. `03-03`..`03-06` gave
 - `04-02-XX-01-01`: battery %, XX = percent.
 
 ## Item records (34 bytes)
-- Scan: `01-01`, id u32, size u32, width u16 (140), height u16 (108), `01-0A`, unix time u32, `04-00`, 4 bytes (checksum?), flag (01 live, 00 from backlog), 7 zero bytes.
-- Voice: `02-01`, id u32, size u32, duration ms u32, unix time u32, `03-10-00-10-01-18-00-xx-00` (format?), 4 bytes (checksum?), flag, 2 zero bytes.
+- Scan: `01-01`, id u32, size u32, width u16 (grows with scan length; 140 = empty scan), height u16 (108), `01-0A`, unix time u32, packet count u16, CRC32 of the file u32, flag (01 live, 00 from backlog), 7 zero bytes.
+- Voice: `02-01`, id u32, size u32, duration ms u32, unix time u32, `03-10-00-10-01-18-00` (format?), packet count u16, CRC32 of the file u32, flag, 2 zero bytes.
 - Scans and voice notes have separate id counters.
 
 ## Data packets
 - `cls-02`, item id u32, packet index u16, packet count u16, payload length u16, payload.
 - Payloads concatenated = the file; total = size in the record.
-- Scan file: JPEG, 140x108 greyscale, very low quality. Looks like a blurry camera frame, not legible text: probably a thumbnail. How the full scan or its text is obtained is still unknown.
+- Scan file: greyscale JPEG, 108 px tall, width grows with scan length. It is a strip of overlapping camera frames, each turned 90 degrees (rotate 90 degrees counter-clockwise to read). The app is expected to stitch the frames and run OCR.
 - Voice file: Ogg Opus, mono, 48 kHz playback (16 kHz input). Plays correctly.
 
 ## Sync loop (for the app)
