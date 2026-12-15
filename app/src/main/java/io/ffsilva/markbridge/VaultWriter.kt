@@ -21,6 +21,10 @@ import java.util.Locale
  *   <vault>/Mark/attachments/<files>        voice notes (.ogg) and scans (.jpg)
  */
 class VaultWriter(context: Context, private val tree: Uri) {
+    companion object {
+        private val EMBED = Regex("""!\[\[(.+)]]""")
+    }
+
     private val resolver: ContentResolver = context.contentResolver
     private val zone = ZoneId.systemDefault()
     private val dayFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
@@ -29,6 +33,52 @@ class VaultWriter(context: Context, private val tree: Uri) {
 
     private val rootDoc: Uri =
         DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+
+    /** A voice note embedded in a day note that has no transcript under it yet. */
+    data class PendingTranscript(val note: Uri, val fileName: String)
+
+    /** Find voice notes in the Mark day notes with nothing written under their embed. */
+    fun pendingTranscripts(): List<PendingTranscript> {
+        val markDir = findChild(rootDoc, "Mark") ?: return emptyList()
+        val out = mutableListOf<PendingTranscript>()
+        for ((name, uri) in listChildren(markDir)) {
+            if (!name.endsWith(".md")) continue
+            val lines = readText(uri).lines()
+            for ((i, line) in lines.withIndex()) {
+                val f = EMBED.matchEntire(line.trim())?.groupValues?.get(1) ?: continue
+                if (!f.endsWith(".ogg")) continue
+                if (!hasTextBelow(lines, i)) out += PendingTranscript(uri, f)
+            }
+        }
+        return out
+    }
+
+    fun readAttachment(fileName: String): ByteArray? {
+        val markDir = findChild(rootDoc, "Mark") ?: return null
+        val attDir = findChild(markDir, "attachments") ?: return null
+        val uri = findChild(attDir, fileName) ?: return null
+        return resolver.openInputStream(uri)?.use { it.readBytes() }
+    }
+
+    /** Put [text] under the voice note's embed line, after a blank line. */
+    fun insertTranscript(p: PendingTranscript, text: String) {
+        val lines = readText(p.note).lines().toMutableList()
+        val i = lines.indexOfFirst { it.trim() == "![[${p.fileName}]]" }
+        if (i < 0 || hasTextBelow(lines, i)) return
+        lines.addAll(i + 1, listOf("", text))
+        resolver.openOutputStream(p.note, "wt")?.use { it.write(lines.joinToString("\n").toByteArray()) }
+            ?: throw MarkException("Could not update note")
+    }
+
+    /** True if a non-blank line follows [i] before the next heading. */
+    private fun hasTextBelow(lines: List<String>, i: Int): Boolean {
+        for (j in i + 1 until lines.size) {
+            val l = lines[j].trim()
+            if (l.startsWith("#")) return false
+            if (l.isNotEmpty()) return true
+        }
+        return false
+    }
 
     /** Save one item and add an entry for it to that day's note. */
     fun save(rec: ItemRecord, data: ByteArray, time: Instant, timeIsExact: Boolean) {
@@ -66,6 +116,23 @@ class VaultWriter(context: Context, private val tree: Uri) {
     } catch (_: Exception) { null }
 
     // --- Storage Access Framework helpers ---
+
+    private fun readText(uri: Uri): String =
+        resolver.openInputStream(uri)?.use { String(it.readBytes()) } ?: ""
+
+    private fun listChildren(parent: Uri): List<Pair<String, Uri>> {
+        val parentId = DocumentsContract.getDocumentId(parent)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val out = mutableListOf<Pair<String, Uri>>()
+        resolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) out += c.getString(1) to DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+        }
+        return out
+    }
 
     private fun findChild(parent: Uri, name: String): Uri? {
         val parentId = DocumentsContract.getDocumentId(parent)

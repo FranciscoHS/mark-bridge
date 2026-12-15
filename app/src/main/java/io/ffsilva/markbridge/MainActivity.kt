@@ -14,10 +14,12 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -138,7 +140,11 @@ class MainActivity : Activity() {
     private fun startSync() {
         val vault = vaultUri()
         if (vault == null) { log("Choose your vault folder first"); return }
-        if (!hasPermissions()) { requestPermissions(neededPermissions(), REQ_PERMS); return }
+        if (!hasPermissions()) { requestPermissions(neededPermissions() + Manifest.permission.RECORD_AUDIO, REQ_PERMS); return }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("asked_mic", false)) {
+            prefs.edit().putBoolean("asked_mic", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+        }
 
         syncJob = scope.launch {
             syncButton.text = "Stop"
@@ -163,10 +169,12 @@ class MainActivity : Activity() {
                     battery = it; setStatus("Connected · battery $it%")
                 }
                 val r = engine.syncAll()
+                conn.close()
                 val summary = "Synced ${r.voice} voice note(s) and ${r.scans} scan(s)" +
                     if (r.skipped > 0) ", skipped ${r.skipped} empty scan(s)" else ""
                 log(summary)
                 setStatus("Last sync ${timeFmt.format(Date())}" + (battery?.let { " · battery $it%" } ?: ""))
+                transcribePending(vault)
             } catch (e: MarkException) {
                 log(e.message ?: "Error"); setStatus("Not connected")
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -180,9 +188,37 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Transcribe every voice note in the vault that has no text under it yet. */
+    private suspend fun transcribePending(vault: Uri) {
+        val t = Transcriber(this, ::log)
+        if (!t.supported) { log("Transcription needs Android 13+ with a speech recognizer; skipped"); return }
+        val writer = VaultWriter(this, vault)
+        val pending = withContext(Dispatchers.IO) { writer.pendingTranscripts() }
+        if (pending.isEmpty()) return
+        log("Transcribing ${pending.size} voice note(s)…")
+        for (p in pending) {
+            val audio = withContext(Dispatchers.IO) { writer.readAttachment(p.fileName) } ?: continue
+            when (val o = t.transcribe(audio, null)) {
+                is Transcriber.Outcome.Text -> {
+                    withContext(Dispatchers.IO) { writer.insertTranscript(p, o.text) }
+                    log("Transcribed ${p.fileName}")
+                }
+                Transcriber.Outcome.NoSpeech -> {
+                    withContext(Dispatchers.IO) { writer.insertTranscript(p, "*(no speech recognised)*") }
+                    log("No speech found in ${p.fileName}")
+                }
+                is Transcriber.Outcome.Failed -> {
+                    log("Couldn't transcribe ${p.fileName}: ${o.reason}")
+                    return // likely the same for the rest; retry next sync
+                }
+            }
+        }
+    }
+
     companion object {
         private const val REQ_FOLDER = 1
         private const val REQ_PERMS = 2
+        private const val REQ_MIC = 3
         private const val KEY_VAULT = "vault_uri"
         private const val KEY_ADDRESS = "mark_address"
     }
