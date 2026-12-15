@@ -51,26 +51,41 @@ class MarkConnection(private val context: Context, private val log: (String) -> 
     @Volatile var isConnected = false
         private set
 
-    /** Scan for a device advertising as "MARK". Returns it, or null after the timeout. */
-    suspend fun findMark(timeoutMs: Long = 15_000): BluetoothDevice? {
+    /** Scan for the Mark. Returns it, or null after the timeout. */
+    suspend fun findMark(timeoutMs: Long = 20_000): BluetoothDevice? {
         val scanner = adapter?.bluetoothLeScanner ?: throw MarkException("Bluetooth is off")
         val found = CompletableDeferred<BluetoothDevice>()
+        val seen = HashMap<String, String>()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val name = result.scanRecord?.deviceName ?: result.device.name
-                if (name == MarkProtocol.DEVICE_NAME) found.complete(result.device)
+                val name = result.scanRecord?.deviceName ?: try { result.device.name } catch (_: SecurityException) { null }
+                seen[result.device.address] = name ?: "?"
+                val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
+                val isMark = (name != null && name.trim().equals(MarkProtocol.DEVICE_NAME, ignoreCase = true)) ||
+                    MarkProtocol.SERVICE in uuids
+                if (isMark) found.complete(result.device)
+            }
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach { onScanResult(0, it) }
             }
             override fun onScanFailed(errorCode: Int) {
-                found.completeExceptionally(MarkException("Scan failed ($errorCode)"))
+                found.completeExceptionally(MarkException("Bluetooth scan failed (error $errorCode)"))
             }
         }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        log("Scanning for the Mark…")
         scanner.startScan(null, settings, cb)
-        return try {
+        val device = try {
             withTimeoutOrNull(timeoutMs) { found.await() }
         } finally {
             try { scanner.stopScan(cb) } catch (_: Exception) {}
         }
+        if (device == null) {
+            val named = seen.values.filter { it != "?" }.distinct().take(8)
+            log("Scan saw ${seen.size} Bluetooth device(s)" + if (named.isNotEmpty()) ": ${named.joinToString()}" else "")
+            if (seen.isEmpty()) log("No devices at all: check that Location is switched on in quick settings (some phones need it for Bluetooth scanning)")
+        } else log("Found Mark at ${device.address}")
+        return device
     }
 
     fun deviceForAddress(address: String): BluetoothDevice? =
