@@ -3,7 +3,7 @@
 An Android app that syncs a Mark II smart bookmark (thinkwithmark.com) straight into an Obsidian vault, without the official iOS app.
 
 - Pulls every waiting voice note and scan off the Mark over Bluetooth, checks each file's CRC, saves it, then confirms it so the Mark removes it from its queue.
-- Voice notes are saved as `.ogg` (Opus) and play inside Obsidian. After each sync they are transcribed with Android's own speech recognizer (Android 13+, on-device when available), and the text goes under the audio in the note.
+- Voice notes are saved as `.ogg` (Opus) and play inside Obsidian. Transcription happens on the Mac: see `mac/README.md`.
 - Scans are saved as `.jpg`, rotated so the text reads normally. (The Mark stores a scan as a strip of overlapping camera frames; turning that into text is not done yet.)
 - One note per day: `<vault>/Mark/YYYY-MM-DD.md`, with files in `<vault>/Mark/attachments/`.
 
